@@ -145,9 +145,16 @@ fn parse_km(s: &str) -> Option<f64> {
         .filter(|km: &f64| (0.0..=1000.0).contains(km))
 }
 
-async fn index(headers: HeaderMap) -> Html<String> {
+async fn index(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Html<String> {
     if let Some(id) = athlete(&headers) {
-        return settings(id, "");
+        let note = if q.contains_key("saved") {
+            r#"<span class="ok">&#10003;</span> gespeichert"#
+        } else if q.contains_key("invalid") {
+            "nimm was zwischen 0 und 1000 km."
+        } else {
+            ""
+        };
+        return settings(id, note);
     }
     let url = reqwest::Url::parse_with_params(
         "https://www.strava.com/oauth/authorize",
@@ -188,6 +195,7 @@ fn settings(athlete: u64, note: &str) -> Html<String> {
     )
 }
 
+// Answers with a redirect, not a page, so reloading or leaving doesn't offer to resubmit the form.
 // CSRF: the session cookie is SameSite=Lax, so other sites can't POST with it.
 async fn save(headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
     let Some(id) = athlete(&headers) else {
@@ -195,11 +203,11 @@ async fn save(headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> 
     };
     let Some(km) = form.get("km").and_then(|s| parse_km(s)) else {
         println!("athlete {id}: rejected limit {:?}", form.get("km"));
-        return settings(id, "nimm was zwischen 0 und 1000 km.").into_response();
+        return Redirect::to("/?invalid").into_response();
     };
     println!("athlete {id}: limit {} -> {km} km", limit_km(id));
     fs::write(format!("{LIMITS}/{id}"), km.to_string()).expect("can't save limit");
-    settings(id, r#"<span class="ok">&#10003;</span> gespeichert"#).into_response()
+    Redirect::to("/?saved").into_response()
 }
 
 async fn logout(headers: HeaderMap) -> Response {
