@@ -186,8 +186,8 @@ fn settings(athlete: u64, note: &str) -> Html<String> {
 <label for="km">stell jz ein junge</label><br>
 <button class="btn">speichern</button> <span role="status">{note}</span>
 </form>
-<p class="muted">um dich auszuloggen, revoke den zugriff in deinen <a href="https://www.strava.com/settings/apps">strava settings</a>.</p>
-<form method="post" action="/logout"><button class="link">Log out</button></form>"#
+<p class="muted">um deine strava daten nicht mehr mit mir zu teilen, revoke den zugriff in deinen <a href="https://www.strava.com/settings/apps">strava settings</a>.</p>
+<form method="post" action="/logout"><button class="link">ausloggen</button></form>"#
         ),
         &format!(
             r#"<span class="hint" aria-hidden="true">hier einstellen<svg viewBox="0 0 80 60"><path d="M6 4c4 22 26 40 64 44"/><path d="M58 38l13 10-15 6"/></svg></span><input id="km" name="km" form="s" type="number" inputmode="decimal" min="0" max="1000" step="0.1" value="{km}" aria-label="Hide rides shorter than, in km" required>"#
