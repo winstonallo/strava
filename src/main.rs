@@ -191,14 +191,19 @@ async fn save(headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> 
         return Redirect::to("/").into_response();
     };
     let Some(km) = form.get("km").and_then(|s| parse_km(s)) else {
+        eprintln!("athlete {id}: rejected limit {:?}", form.get("km"));
         return settings(id, "Use a distance between 0 and 1000 km.").into_response();
     };
+    eprintln!("athlete {id}: limit {} -> {km} km", limit_km(id));
     fs::write(format!("{LIMITS}/{id}"), km.to_string()).expect("can't save limit");
     settings(id, r#"<span class="ok">&#10003;</span> Saved"#).into_response()
 }
 
 async fn logout(headers: HeaderMap) -> Response {
     if let Some(sid) = sid(&headers) {
+        if let Some(id) = athlete(&headers) {
+            eprintln!("athlete {id}: logged out");
+        }
         let _ = fs::remove_file(format!("{SESSIONS}/{sid}"));
     }
     (cookie("", 0), Redirect::to("/")).into_response()
@@ -209,6 +214,7 @@ async fn logout(headers: HeaderMap) -> Response {
 async fn callback(Query(q): Query<HashMap<String, String>>) -> Response {
     let retry = r#"<a class="btn" href="/">nochmal probieren</a>"#;
     let (Some(code), Some(scope)) = (q.get("code"), q.get("scope")) else {
+        eprintln!("login: no access granted: {:?}", q.get("error"));
         return page(
             "keinen zugriff gegranted",
             &format!("<p>das hat nicht geklappt</p>{retry}"),
@@ -221,6 +227,7 @@ async fn callback(Query(q): Query<HashMap<String, String>>) -> Response {
         .iter()
         .all(|s| granted.contains(s))
     {
+        eprintln!("login: missing permissions, granted {scope}");
         return page(
             "keine permissions",
             &format!(
@@ -235,14 +242,20 @@ async fn callback(Query(q): Query<HashMap<String, String>>) -> Response {
         (
             t["athlete"]["id"].as_u64(),
             t["refresh_token"].as_str().map(String::from),
+            format!(
+                "{} {}",
+                t["athlete"]["firstname"].as_str().unwrap_or_default(),
+                t["athlete"]["lastname"].as_str().unwrap_or_default()
+            ),
         )
     }) {
-        Ok((Some(id), Some(token))) => {
+        Ok((Some(id), Some(token), name)) => {
+            eprintln!("athlete {id}: logged in as {name}");
             fs::write(format!("{TOKENS}/{id}"), token).expect("can't save refresh token");
             (cookie(&new_session(id), 31_536_000), Redirect::to("/")).into_response()
         }
         other => {
-            eprintln!("callback: {:?}", other.err());
+            eprintln!("login: token exchange failed: {:?}", other.err());
             page(
                 "ka bro",
                 &format!("<p>verbindung zu strava fehlgeschlagen.</p>{retry}"),
@@ -288,6 +301,10 @@ struct Event {
 }
 
 async fn event(Json(e): Json<Event>) -> StatusCode {
+    eprintln!(
+        "webhook: {} {} {} by athlete {} {}",
+        e.object_type, e.aspect_type, e.object_id, e.owner_id, e.updates
+    );
     if e.object_type == "activity" && e.aspect_type == "create" {
         // Strava wants a 200 within 2s, so do the work in the background.
         tokio::spawn(async move {
@@ -298,6 +315,7 @@ async fn event(Json(e): Json<Event>) -> StatusCode {
     }
     // Athlete revoked access on strava.com: forget them.
     if e.object_type == "athlete" && e.updates["authorized"] == "false" {
+        eprintln!("athlete {}: revoked access, forgotten", e.owner_id);
         for dir in [TOKENS, LIMITS] {
             let _ = fs::remove_file(format!("{dir}/{}", e.owner_id));
         }
@@ -330,7 +348,15 @@ async fn handle_activity(owner: u64, id: u64) -> reqwest::Result<()> {
         .error_for_status()?
         .json()
         .await?;
-    if should_hide(&activity, limit_km(owner)) {
+    let limit = limit_km(owner);
+    let hide = should_hide(&activity, limit);
+    eprintln!(
+        "activity {id}: athlete {owner}, {} {} m, limit {limit} km -> {}",
+        activity["type"],
+        activity["distance"],
+        if hide { "hiding" } else { "keeping" }
+    );
+    if hide {
         http.put(format!("{API}/activities/{id}"))
             .bearer_auth(token)
             .json(&json!({ "hide_from_home": true, "commute": true }))
