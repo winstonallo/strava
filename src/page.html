@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pls stop spamming my feed</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Semi+Condensed:wght@700&display=swap">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#fff, #17191b);
+    --ink: light-dark(#17191b, #ecebe7);
+    --muted: light-dark(#5b5f63, #a4a7ab);
+    --road: light-dark(#393c3f, #0b0c0d);
+    --red: #c8261b;
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    color: var(--ink);
+    font: 17px/1.55 Barlow, system-ui, sans-serif;
+  }
+  main {
+    flex: 1;
+    width: 100%;
+    max-width: 58rem;
+    margin: 0 auto;
+    padding: clamp(2.5rem, 9vw, 6rem) max(5vw, 16px) 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    gap: 2rem 3rem;
+    align-items: end;
+  }
+  .text { align-self: center; padding-bottom: 2rem; }
+  h1 { margin: 0 0 1rem; font: 700 clamp(2.3rem, 6vw, 3.3rem)/1.05 "Barlow Semi Condensed", Barlow, sans-serif; }
+  p { margin: 0 0 1rem; max-width: 33em; }
+  .muted, label { color: var(--muted); font-size: .95rem; }
+  a { color: inherit; }
+  .ok { color: #2f8f52; }
+  button, .btn { font: 600 1rem Barlow, sans-serif; cursor: pointer; }
+  .btn {
+    display: inline-block;
+    margin: .5rem 0 1.5rem;
+    padding: .75rem 1.3rem;
+    border: 0;
+    border-radius: 5px;
+    background: #d63f00; /* Strava orange, darkened to 4.6:1 against white text */
+    color: #fff;
+    text-decoration: none;
+  }
+  .btn:hover { background: #bf3800; }
+  .link { padding: 0; border: 0; background: none; color: var(--muted); text-decoration: underline; }
+  :focus-visible { outline: 3px solid #d63f00; outline-offset: 3px; }
+
+  /* A French borne kilométrique, standing on the road. */
+  .borne { justify-self: center; width: 9rem; text-align: center; color: #17191b; }
+  .cap, .plate { box-shadow: inset -12px 0 0 rgb(0 0 0 / .1); }
+  .cap { height: 4.5rem; background: var(--red); border-radius: 4.5rem 4.5rem 0 0; }
+  .plate { padding: 1rem .6rem 2.2rem; background: #f4f3ef; }
+  .dest { display: block; font: 700 1rem "Barlow Semi Condensed", sans-serif; }
+  .num, .num input { font: 700 3.6rem/1.1 "Barlow Semi Condensed", Barlow, sans-serif; }
+  .num input {
+    width: 100%;
+    padding: 0;
+    border: 0;
+    border-bottom: 2px dashed #17191b66;
+    background: none;
+    color: inherit;
+    text-align: center;
+    appearance: textfield;
+  }
+  .num input::-webkit-inner-spin-button { appearance: none; }
+  .road {
+    height: 4rem;
+    background: var(--road) linear-gradient(90deg, #f4f3ef 0 50%, transparent 0) 0 50% / 3.5rem 3px repeat-x;
+  }
+  @media (max-width: 640px) {
+    main { grid-template-columns: 1fr; }
+    .text { padding-bottom: 0; }
+  }
+</style>
+<main>
+  <div class="text">
+    <h1>{heading}</h1>
+    {body}
+  </div>
+  <div class="borne">
+    <div class="cap"></div>
+    <div class="plate"><span class="dest"></span><span class="num">{sign}</span></div>
+  </div>
+</main>
+<div class="road"></div>

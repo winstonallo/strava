@@ -1,11 +1,23 @@
-use axum::{Json, Router, extract::Query, http::StatusCode, response::Html, routing::get};
+use axum::{
+    Form, Json, Router,
+    extract::Query,
+    http::{
+        HeaderMap, StatusCode,
+        header::{COOKIE, SET_COOKIE},
+    },
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::{collections::HashMap, fs, io::Read};
 
 const API: &str = "https://www.strava.com/api/v3";
-// One refresh token per athlete, named by athlete id.
-const TOKENS: &str = "tokens";
+// Everything is a small file named by athlete id (or session id), under the working dir.
+const TOKENS: &str = "tokens"; // refresh token
+const LIMITS: &str = "limits"; // km below which rides are hidden
+const SESSIONS: &str = "sessions"; // session id -> athlete id
+const DEFAULT_KM: f64 = 7.0;
 
 fn env(key: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| panic!("{key} not set"))
@@ -24,10 +36,14 @@ fn base_url() -> String {
 
 #[tokio::main]
 async fn main() {
-    std::fs::create_dir_all(TOKENS).expect("can't create tokens dir");
+    for dir in [TOKENS, LIMITS, SESSIONS] {
+        fs::create_dir_all(dir).expect("can't create data dir");
+    }
     let app = Router::new()
         .route("/", get(index))
         .route("/callback", get(callback))
+        .route("/settings", post(save))
+        .route("/logout", post(logout))
         .route("/webhook", get(verify).post(event));
     let listener = tokio::net::TcpListener::bind("[::]:3000").await.unwrap();
     // Strava hits GET /webhook during registration, so register only once we're listening.
@@ -59,15 +75,77 @@ async fn register() {
     }
 }
 
-fn page(body: &str) -> Html<String> {
-    Html(format!(
-        r#"<!doctype html><meta name="viewport" content="width=device-width"><title>Short ride muter</title>
-<body style="font:18px system-ui;max-width:32em;margin:4em auto;padding:0 1em">
-<h1>Short ride muter</h1>{body}"#
-    ))
+// `sign` is what the kilometre marker shows: a distance, or the settings input.
+fn page(heading: &str, body: &str, sign: &str) -> Html<String> {
+    Html(
+        include_str!("page.html")
+            .replace("{heading}", heading)
+            .replace("{sign}", sign)
+            .replace("{body}", body),
+    )
 }
 
-async fn index() -> Html<String> {
+// Session ids come from the cookie and become file names: accept only what new_session makes.
+// ponytail: sessions never expire; add a timestamp check if that ever matters.
+fn sid(headers: &HeaderMap) -> Option<&str> {
+    let sid = headers
+        .get(COOKIE)?
+        .to_str()
+        .ok()?
+        .split("; ")
+        .find_map(|c| c.strip_prefix("sid="))?;
+    valid_sid(sid).then_some(sid)
+}
+
+fn valid_sid(sid: &str) -> bool {
+    sid.len() == 32 && sid.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn new_session(athlete: u64) -> String {
+    let mut bytes = [0u8; 16];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .expect("can't read /dev/urandom");
+    let sid: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    fs::write(format!("{SESSIONS}/{sid}"), athlete.to_string()).expect("can't save session");
+    sid
+}
+
+// Logged in and still connected (revoking on strava.com deletes the token).
+fn athlete(headers: &HeaderMap) -> Option<u64> {
+    let id: u64 = fs::read_to_string(format!("{SESSIONS}/{}", sid(headers)?))
+        .ok()?
+        .parse()
+        .ok()?;
+    fs::exists(format!("{TOKENS}/{id}")).ok()?.then_some(id)
+}
+
+fn cookie(value: &str, max_age: u32) -> [(axum::http::HeaderName, String); 1] {
+    let secure = if dev() { "" } else { "; Secure" };
+    [(
+        SET_COOKIE,
+        format!("sid={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}"),
+    )]
+}
+
+fn limit_km(athlete: u64) -> f64 {
+    fs::read_to_string(format!("{LIMITS}/{athlete}"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(DEFAULT_KM)
+}
+
+fn parse_km(s: &str) -> Option<f64> {
+    s.trim()
+        .parse()
+        .ok()
+        .filter(|km: &f64| (0.0..=1000.0).contains(km))
+}
+
+async fn index(headers: HeaderMap) -> Html<String> {
+    if let Some(id) = athlete(&headers) {
+        return settings(id, "");
+    }
     let url = reqwest::Url::parse_with_params(
         "https://www.strava.com/oauth/authorize",
         &[
@@ -78,27 +156,79 @@ async fn index() -> Html<String> {
         ],
     )
     .unwrap();
-    page(&format!(
-        r#"<p>Hides your rides under 7&nbsp;km from your followers' feeds.</p>
-<p><a href="{url}" style="background:#fc4c02;color:#fff;padding:.6em 1.2em;border-radius:4px;text-decoration:none">Connect with Strava</a>"#
-    ))
+    page(
+        "ich sag nein zum valenbispam",
+        &format!(
+            r#"<p>logg dich mit strava ein und waehle eine distanz aus. kuerzere radfahrten werden gemuted, sodass sie nicht in arthurs feed landen. sie werden auch als commutes markiert.</p>
+<a class="btn" href="{url}">logg dich mit strava ein und gib mir deine daten</a>"#
+        ),
+        &DEFAULT_KM.to_string(),
+    )
+}
+
+fn settings(athlete: u64, note: &str) -> Html<String> {
+    let km = limit_km(athlete);
+    page(
+        "deine kurzen fahrten",
+        &format!(
+            r#"<p>stell auf 0 ein um keine fahrten mehr zu verstecken.</p>
+<form id="s" method="post" action="/settings">
+<label for="km">stell jz ein junge</label><br>
+<button class="btn">speichern</button> <span role="status">{note}</span>
+</form>
+<p class="muted">um dich auszuloggen, revoke den zugriff in deinen <a href="https://www.strava.com/settings/apps">strava settings</a>.</p>
+<form method="post" action="/logout"><button class="link">Log out</button></form>"#
+        ),
+        &format!(
+            r#"<input id="km" name="km" form="s" type="number" inputmode="decimal" min="0" max="1000" step="0.1" value="{km}" aria-label="Hide rides shorter than, in km" required>"#
+        ),
+    )
+}
+
+// CSRF: the session cookie is SameSite=Lax, so other sites can't POST with it.
+async fn save(headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
+    let Some(id) = athlete(&headers) else {
+        return Redirect::to("/").into_response();
+    };
+    let Some(km) = form.get("km").and_then(|s| parse_km(s)) else {
+        return settings(id, "Use a distance between 0 and 1000 km.").into_response();
+    };
+    fs::write(format!("{LIMITS}/{id}"), km.to_string()).expect("can't save limit");
+    settings(id, r#"<span class="ok">&#10003;</span> Saved"#).into_response()
+}
+
+async fn logout(headers: HeaderMap) -> Response {
+    if let Some(sid) = sid(&headers) {
+        let _ = fs::remove_file(format!("{SESSIONS}/{sid}"));
+    }
+    (cookie("", 0), Redirect::to("/")).into_response()
 }
 
 // ponytail: no OAuth `state` check. The token is filed under whichever athlete Strava says
-// authorized, so a forged callback can only connect the forger's own account.
-async fn callback(Query(q): Query<HashMap<String, String>>) -> Html<String> {
-    let retry = r#"<a href="/">Try again</a>"#;
+// authorized, so a forged callback can at worst log you into the forger's account.
+async fn callback(Query(q): Query<HashMap<String, String>>) -> Response {
+    let retry = r#"<a class="btn" href="/">nochmal probieren</a>"#;
     let (Some(code), Some(scope)) = (q.get("code"), q.get("scope")) else {
-        return page(&format!("<p>Strava didn't grant access. {retry}</p>"));
+        return page(
+            "keinen zugriff gegranted",
+            &format!("<p>das hat nicht geklappt</p>{retry}"),
+            "?",
+        )
+        .into_response();
     };
     let granted: Vec<&str> = scope.split(',').collect();
     if !["activity:read_all", "activity:write"]
         .iter()
         .all(|s| granted.contains(s))
     {
-        return page(&format!(
-            "<p>Leave every permission box checked: reading and editing activities is the whole point. {retry}</p>"
-        ));
+        return page(
+            "keine permissions",
+            &format!(
+                "<p>lass alle chekboxen gechecked auf dem strava screen sonst kann ich deine daten nicht farmen.</p>{retry}"
+            ),
+            "?",
+        )
+        .into_response();
     }
     let res = oauth([("grant_type", "authorization_code"), ("code", code)]).await;
     match res.map(|t| {
@@ -108,12 +238,17 @@ async fn callback(Query(q): Query<HashMap<String, String>>) -> Html<String> {
         )
     }) {
         Ok((Some(id), Some(token))) => {
-            std::fs::write(format!("{TOKENS}/{id}"), token).expect("can't save refresh token");
-            page("<p>Connected. Rides under 7&nbsp;km will be hidden from now on.</p>")
+            fs::write(format!("{TOKENS}/{id}"), token).expect("can't save refresh token");
+            (cookie(&new_session(id), 31_536_000), Redirect::to("/")).into_response()
         }
         other => {
             eprintln!("callback: {:?}", other.err());
-            page(&format!("<p>Couldn't connect to Strava. {retry}</p>"))
+            page(
+                "ka bro",
+                &format!("<p>verbindung zu strava fehlgeschlagen.</p>{retry}"),
+                "?",
+            )
+            .into_response()
         }
     }
 }
@@ -161,9 +296,11 @@ async fn event(Json(e): Json<Event>) -> StatusCode {
             }
         });
     }
-    // Athlete revoked access on strava.com: forget their token.
+    // Athlete revoked access on strava.com: forget them.
     if e.object_type == "athlete" && e.updates["authorized"] == "false" {
-        let _ = std::fs::remove_file(format!("{TOKENS}/{}", e.owner_id));
+        for dir in [TOKENS, LIMITS] {
+            let _ = fs::remove_file(format!("{dir}/{}", e.owner_id));
+        }
     }
     StatusCode::OK
 }
@@ -171,7 +308,7 @@ async fn event(Json(e): Json<Event>) -> StatusCode {
 async fn handle_activity(owner: u64, id: u64) -> reqwest::Result<()> {
     let http = reqwest::Client::new();
     let file = format!("{TOKENS}/{owner}");
-    let Ok(refresh_token) = std::fs::read_to_string(&file) else {
+    let Ok(refresh_token) = fs::read_to_string(&file) else {
         eprintln!("activity {id}: athlete {owner} not connected");
         return Ok(());
     };
@@ -181,7 +318,7 @@ async fn handle_activity(owner: u64, id: u64) -> reqwest::Result<()> {
     ])
     .await?;
     if let Some(new) = tokens["refresh_token"].as_str() {
-        std::fs::write(&file, new).expect("can't save refresh token");
+        fs::write(&file, new).expect("can't save refresh token");
     }
     let token = tokens["access_token"].as_str().unwrap_or_default();
 
@@ -193,7 +330,7 @@ async fn handle_activity(owner: u64, id: u64) -> reqwest::Result<()> {
         .error_for_status()?
         .json()
         .await?;
-    if should_hide(&activity) {
+    if should_hide(&activity, limit_km(owner)) {
         http.put(format!("{API}/activities/{id}"))
             .bearer_auth(token)
             .json(&json!({ "hide_from_home": true, "commute": true }))
@@ -205,15 +342,47 @@ async fn handle_activity(owner: u64, id: u64) -> reqwest::Result<()> {
     Ok(())
 }
 
-fn should_hide(activity: &Value) -> bool {
+fn should_hide(activity: &Value, limit_km: f64) -> bool {
     // `type` lumps Gravel/MTB rides under "Ride"; e-bike and virtual rides are separate types.
-    activity["type"] == "Ride" && activity["distance"].as_f64().is_some_and(|m| m < 7000.0)
+    activity["type"] == "Ride"
+        && activity["distance"]
+            .as_f64()
+            .is_some_and(|m| m < limit_km * 1000.0)
 }
 
 #[test]
 fn hides_only_short_rides() {
-    assert!(should_hide(&json!({ "type": "Ride", "distance": 6999.9 })));
-    assert!(!should_hide(&json!({ "type": "Ride", "distance": 7000.0 })));
-    assert!(!should_hide(&json!({ "type": "Run", "distance": 3000.0 })));
-    assert!(!should_hide(&json!({ "type": "Ride" })));
+    assert!(should_hide(
+        &json!({ "type": "Ride", "distance": 6999.9 }),
+        7.0
+    ));
+    assert!(!should_hide(
+        &json!({ "type": "Ride", "distance": 7000.0 }),
+        7.0
+    ));
+    assert!(should_hide(
+        &json!({ "type": "Ride", "distance": 9000.0 }),
+        10.0
+    ));
+    assert!(!should_hide(
+        &json!({ "type": "Ride", "distance": 10.0 }),
+        0.0
+    ));
+    assert!(!should_hide(
+        &json!({ "type": "Run", "distance": 3000.0 }),
+        7.0
+    ));
+    assert!(!should_hide(&json!({ "type": "Ride" }), 7.0));
+}
+
+#[test]
+fn rejects_bad_input() {
+    assert_eq!(parse_km(" 7.5 "), Some(7.5));
+    assert_eq!(parse_km("0"), Some(0.0));
+    for bad in ["-1", "NaN", "inf", "1e9", "seven", ""] {
+        assert_eq!(parse_km(bad), None, "{bad}");
+    }
+    assert!(valid_sid("0123456789abcdef0123456789abcdef"));
+    assert!(!valid_sid("../tokens/123456789012345678901234"));
+    assert!(!valid_sid("abc"));
 }
