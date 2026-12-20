@@ -1,2 +1,4 @@
 /target
 refresh_token
+.env
+tokens/
