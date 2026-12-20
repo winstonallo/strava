@@ -64,13 +64,16 @@ async fn register() {
         ])
         .send()
         .await;
-    // A 400 "already exists" on restart is expected: Strava allows one subscription per app.
     match res {
-        Ok(r) => eprintln!(
-            "subscription: {} {}",
-            r.status(),
-            r.text().await.unwrap_or_default()
-        ),
+        Ok(r) => {
+            let (status, body) = (r.status(), r.text().await.unwrap_or_default());
+            // A 400 "already exists" on restart is expected: Strava allows one subscription per app.
+            if status.is_success() || body.contains("already exists") {
+                println!("subscription: {status} {body}");
+            } else {
+                eprintln!("subscription failed: {status} {body}");
+            }
+        }
         Err(e) => eprintln!("subscription failed: {e}"),
     }
 }
@@ -180,7 +183,7 @@ fn settings(athlete: u64, note: &str) -> Html<String> {
 <form method="post" action="/logout"><button class="link">Log out</button></form>"#
         ),
         &format!(
-            r#"<input id="km" name="km" form="s" type="number" inputmode="decimal" min="0" max="1000" step="0.1" value="{km}" aria-label="Hide rides shorter than, in km" required>"#
+            r#"<span class="hint" aria-hidden="true">hier einstellen<svg viewBox="0 0 80 60"><path d="M6 4c4 22 26 40 64 44"/><path d="M58 38l13 10-15 6"/></svg></span><input id="km" name="km" form="s" type="number" inputmode="decimal" min="0" max="1000" step="0.1" value="{km}" aria-label="Hide rides shorter than, in km" required>"#
         ),
     )
 }
@@ -191,18 +194,18 @@ async fn save(headers: HeaderMap, Form(form): Form<HashMap<String, String>>) -> 
         return Redirect::to("/").into_response();
     };
     let Some(km) = form.get("km").and_then(|s| parse_km(s)) else {
-        eprintln!("athlete {id}: rejected limit {:?}", form.get("km"));
-        return settings(id, "Use a distance between 0 and 1000 km.").into_response();
+        println!("athlete {id}: rejected limit {:?}", form.get("km"));
+        return settings(id, "nimm was zwischen 0 und 1000 km.").into_response();
     };
-    eprintln!("athlete {id}: limit {} -> {km} km", limit_km(id));
+    println!("athlete {id}: limit {} -> {km} km", limit_km(id));
     fs::write(format!("{LIMITS}/{id}"), km.to_string()).expect("can't save limit");
-    settings(id, r#"<span class="ok">&#10003;</span> Saved"#).into_response()
+    settings(id, r#"<span class="ok">&#10003;</span> gespeichert"#).into_response()
 }
 
 async fn logout(headers: HeaderMap) -> Response {
     if let Some(sid) = sid(&headers) {
         if let Some(id) = athlete(&headers) {
-            eprintln!("athlete {id}: logged out");
+            println!("athlete {id}: logged out");
         }
         let _ = fs::remove_file(format!("{SESSIONS}/{sid}"));
     }
@@ -214,7 +217,7 @@ async fn logout(headers: HeaderMap) -> Response {
 async fn callback(Query(q): Query<HashMap<String, String>>) -> Response {
     let retry = r#"<a class="btn" href="/">nochmal probieren</a>"#;
     let (Some(code), Some(scope)) = (q.get("code"), q.get("scope")) else {
-        eprintln!("login: no access granted: {:?}", q.get("error"));
+        println!("login: no access granted: {:?}", q.get("error"));
         return page(
             "keinen zugriff gegranted",
             &format!("<p>das hat nicht geklappt</p>{retry}"),
@@ -227,7 +230,7 @@ async fn callback(Query(q): Query<HashMap<String, String>>) -> Response {
         .iter()
         .all(|s| granted.contains(s))
     {
-        eprintln!("login: missing permissions, granted {scope}");
+        println!("login: missing permissions, granted {scope}");
         return page(
             "keine permissions",
             &format!(
@@ -250,7 +253,7 @@ async fn callback(Query(q): Query<HashMap<String, String>>) -> Response {
         )
     }) {
         Ok((Some(id), Some(token), name)) => {
-            eprintln!("athlete {id}: logged in as {name}");
+            println!("athlete {id}: logged in as {name}");
             fs::write(format!("{TOKENS}/{id}"), token).expect("can't save refresh token");
             (cookie(&new_session(id), 31_536_000), Redirect::to("/")).into_response()
         }
@@ -301,7 +304,7 @@ struct Event {
 }
 
 async fn event(Json(e): Json<Event>) -> StatusCode {
-    eprintln!(
+    println!(
         "webhook: {} {} {} by athlete {} {}",
         e.object_type, e.aspect_type, e.object_id, e.owner_id, e.updates
     );
@@ -315,7 +318,7 @@ async fn event(Json(e): Json<Event>) -> StatusCode {
     }
     // Athlete revoked access on strava.com: forget them.
     if e.object_type == "athlete" && e.updates["authorized"] == "false" {
-        eprintln!("athlete {}: revoked access, forgotten", e.owner_id);
+        println!("athlete {}: revoked access, forgotten", e.owner_id);
         for dir in [TOKENS, LIMITS] {
             let _ = fs::remove_file(format!("{dir}/{}", e.owner_id));
         }
@@ -327,7 +330,7 @@ async fn handle_activity(owner: u64, id: u64) -> reqwest::Result<()> {
     let http = reqwest::Client::new();
     let file = format!("{TOKENS}/{owner}");
     let Ok(refresh_token) = fs::read_to_string(&file) else {
-        eprintln!("activity {id}: athlete {owner} not connected");
+        println!("activity {id}: athlete {owner} not connected");
         return Ok(());
     };
     let tokens = oauth([
@@ -350,7 +353,7 @@ async fn handle_activity(owner: u64, id: u64) -> reqwest::Result<()> {
         .await?;
     let limit = limit_km(owner);
     let hide = should_hide(&activity, limit);
-    eprintln!(
+    println!(
         "activity {id}: athlete {owner}, {} {} m, limit {limit} km -> {}",
         activity["type"],
         activity["distance"],
@@ -363,7 +366,7 @@ async fn handle_activity(owner: u64, id: u64) -> reqwest::Result<()> {
             .send()
             .await?
             .error_for_status()?;
-        eprintln!("activity {id}: hidden from feed");
+        println!("activity {id}: hidden from feed");
     }
     Ok(())
 }

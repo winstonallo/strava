@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>pls stop spamming my feed</title>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Semi+Condensed:wght@700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Semi+Condensed:wght@700&family=Caveat:wght@600&display=swap">
 <style>
   :root {
     color-scheme: light dark;
@@ -57,7 +57,18 @@
   :focus-visible { outline: 3px solid #d63f00; outline-offset: 3px; }
 
   /* A French borne kilométrique, standing on the road. */
-  .borne { justify-self: center; width: 9rem; text-align: center; color: #17191b; }
+  .borne { justify-self: center; width: 9rem; text-align: center; color: #17191b; position: relative; }
+  /* Hand-drawn pointer to the editable number (settings page only). */
+  .hint {
+    position: absolute;
+    right: calc(100% + .4rem);
+    top: 3.2rem;
+    color: #d63f00;
+    font: 600 1.45rem/1 Caveat, cursive;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .hint svg { display: block; width: 4.6rem; margin: .2rem -.5rem 0 auto; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
   .cap, .plate { box-shadow: inset -12px 0 0 rgb(0 0 0 / .1); }
   .cap { height: 4.5rem; background: var(--red); border-radius: 4.5rem 4.5rem 0 0; }
   .plate { padding: 1rem .6rem 2.2rem; background: #f4f3ef; }
