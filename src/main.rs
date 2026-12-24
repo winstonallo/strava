@@ -74,7 +74,7 @@ async fn register() {
                 eprintln!("subscription failed: {status} {body}");
             }
         }
-        Err(e) => eprintln!("subscription failed: {e}"),
+        Err(e) => eprintln!("subscription failed: {e:?}"),
     }
 }
 
@@ -320,7 +320,7 @@ async fn event(Json(e): Json<Event>) -> StatusCode {
         // Strava wants a 200 within 2s, so do the work in the background.
         tokio::spawn(async move {
             if let Err(err) = handle_activity(e.owner_id, e.object_id).await {
-                eprintln!("activity {}: {err}", e.object_id);
+                eprintln!("activity {}: {err:?}", e.object_id);
             }
         });
     }
